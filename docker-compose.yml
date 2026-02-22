@@ -1,0 +1,108 @@
+# docker-compose.yml — Multi-container orchestration
+# ─────────────────────────────────────────────────────
+# SERVICES:
+#
+#   ollama   — Runs the Ollama LLM server.
+#              On first start it pulls the llama3.2 model (~2 GB) automatically.
+#              Exposes port 11434 (only to the internal Docker network by default).
+#              Mount a named volume so the model isn't re-downloaded on container restart.
+#
+#   backend  — FastAPI application (Python).
+#              Depends on ollama being healthy before starting.
+#              Mounts ./data as a volume so SQLite + ChromaDB + PDF files
+#              persist across container restarts on the HOST machine.
+#
+#   frontend — Vite dev server (React) during development.
+#              For PRODUCTION replace with an Nginx container serving the dist/ folder.
+#              Passes VITE_API_URL so Axios knows the backend URL.
+#
+# NETWORKING:
+#   All services share the default bridge network created by Compose.
+#   Services reference each other by service name (e.g. "ollama", "backend").
+#
+# HOW TO RUN:
+#   docker compose up --build          # first time or after code changes
+#   docker compose up -d               # background mode
+#   docker compose logs -f backend     # watch backend logs
+#   docker compose down                # stop and remove containers
+
+version: '3.9'
+
+services:
+
+  # ── Ollama LLM server ──────────────────────────────────────────────────────
+  ollama:
+    image: ollama/ollama:latest
+    # TODO: If you have an NVIDIA GPU, add this block under ollama:
+    #   deploy:
+    #     resources:
+    #       reservations:
+    #         devices:
+    #           - driver: nvidia
+    #             count: 1
+    #             capabilities: [gpu]
+    container_name: ollama
+    ports:
+      - "11434:11434"    # expose to host so you can run `ollama list` from your Mac too
+    volumes:
+      - ollama_data:/root/.ollama     # persists downloaded models
+    environment:
+      - OLLAMA_KEEP_ALIVE=24h         # keep the model loaded in memory
+    healthcheck:
+      # Wait until Ollama responds to /api/tags before declaring healthy.
+      # backend depends_on: ollama: condition: service_healthy
+      test: ["CMD", "curl", "-f", "http://localhost:11434/api/tags"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 60s   # model download can take time on first run
+    restart: unless-stopped
+
+  # ── FastAPI backend ────────────────────────────────────────────────────────
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: backend
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data              # SQLite DB + ChromaDB + uploaded PDFs
+      - ./backend:/app                # hot-reload: code changes reflect without rebuild
+    environment:
+      # These override any defaults in config.py / .env
+      - OLLAMA_BASE_URL=http://ollama:11434
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-llama3.2}
+      - SQLITE_DB_PATH=data/chat_history.db
+      - VECTOR_STORE_PATH=data/vector_store
+      - KNOWLEDGE_BASE_PATH=data/knowledge_base
+      - WHISPER_MODEL=${WHISPER_MODEL:-base}
+    depends_on:
+      ollama:
+        condition: service_healthy    # don't start until Ollama is up
+    restart: unless-stopped
+
+  # ── Vite dev frontend ──────────────────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: frontend
+    ports:
+      - "5173:5173"
+    volumes:
+      - ./frontend:/app               # hot-reload
+      - /app/node_modules             # prevent host node_modules from overriding container's
+    environment:
+      - VITE_API_URL=http://localhost:8000
+      # NOTE: VITE_ prefix is required for Vite to expose env vars to the browser bundle.
+      # "localhost" works because the browser calls the backend directly (not through the Docker network).
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+# ── Named volumes ──────────────────────────────────────────────────────────────
+volumes:
+  ollama_data:
+    # Docker manages this volume; survives `docker compose down`
+    # Use `docker compose down -v` to wipe it (forces model re-download)

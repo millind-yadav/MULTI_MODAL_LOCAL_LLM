@@ -1,0 +1,39 @@
+# ── Web Framework ──────────────────────────────────────────────────────────────
+fastapi==0.111.0          # Modern async web framework; provides all REST endpoints
+uvicorn[standard]==0.29.0 # ASGI server that runs FastAPI; "standard" adds websocket support
+python-multipart==0.0.9   # Required by FastAPI to parse multipart/form-data (file uploads)
+
+# ── LangChain Core ─────────────────────────────────────────────────────────────
+langchain==0.3.25             # Core abstraction: chains, agents, memory, prompts
+langchain-community==0.3.24   # Community integrations: Ollama LLM, ChromaDB vector store
+langchain-core==0.3.63        # Base interfaces shared between all LangChain packages
+langchain-ollama==0.3.3       # LangChain integration for Ollama
+langchain-text-splitters==0.3.8
+
+# ── Ollama / LLM ───────────────────────────────────────────────────────────────
+ollama>=0.4.8             # Official Ollama Python client; used in llm_engine.py to call Llama 3.2
+
+# ── RAG / Vector Store ─────────────────────────────────────────────────────────
+chromadb>=1.5.0           # Vector database; uses native Python client (no langchain-chroma wrapper)
+langchain-huggingface<1.0.0   # HuggingFace embeddings for LangChain (compatible with langchain-core 0.3.x)
+pypdf==4.2.0              # Reads PDF files page-by-page before chunking for RAG
+
+# ── Embeddings ─────────────────────────────────────────────────────────────────
+sentence-transformers==3.0.0  # Generates local embeddings (all-MiniLM-L6-v2) — no OpenAI key needed
+
+# ── Database ───────────────────────────────────────────────────────────────────
+# SQLite ships with Python's stdlib — no extra install needed.
+# aiosqlite is used so FastAPI async routes don't block the event loop.
+aiosqlite==0.20.0
+
+# ── Audio ──────────────────────────────────────────────────────────────────────
+openai-whisper>=20231117  # Speech-to-Text: transcribes user mic audio to text
+ddgs>=9.0.0  # Free web search via DuckDuckGo — no API key required
+pydub==0.25.1             # Audio format conversion (webm → wav) before Whisper ingestion
+gTTS==2.5.1               # Text-to-Speech: converts assistant reply to MP3 bytes
+
+# ── Utilities ──────────────────────────────────────────────────────────────────
+python-dotenv==1.0.1      # Loads .env file into os.environ; used in config.py
+pydantic-settings>=2.4.0  # Pydantic v2 Settings class for typed config in config.py
+aiofiles==25.1.0          # Async file I/O used in main.py for PDF upload
+httpx==0.27.0             # Async HTTP client; used by LangChain-Ollama internally
