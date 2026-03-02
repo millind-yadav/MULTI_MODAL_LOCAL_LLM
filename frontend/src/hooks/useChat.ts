@@ -83,8 +83,8 @@ export function useChat(initialSessionId?: string) {
     );
   }, []);
 
-  const sendMessage = useCallback(async (text: string, model?: string) => {
-    if (!text.trim() || isLoading) return;
+  const sendMessage = useCallback(async (text: string, model?: string, imageB64?: string) => {
+    if (!text.trim() && !imageB64 || isLoading) return;
 
     let sessionId = activeIdRef.current;
 
@@ -115,6 +115,7 @@ export function useChat(initialSessionId?: string) {
       role: 'user',
       content: text,
       created_at: new Date().toISOString(),
+      image_b64: imageB64,
     };
     const loadingMsg: Message = {
       id: '__loading__',
@@ -133,7 +134,7 @@ export function useChat(initialSessionId?: string) {
 
     try {
       await api.streamMessage(
-        { session_id: sid, message: text, model },
+        { session_id: sid, message: text, model, image_b64: imageB64 },
         // onStatus — update the loading bubble's status text
         (status) => {
           setMessages(prev =>
@@ -173,6 +174,45 @@ export function useChat(initialSessionId?: string) {
           );
         },
         abortController.signal,
+        // onThinkingToken — append each live thinking token to the message
+        (token: string) => {
+          setMessages(prev =>
+            prev.map(m =>
+              m.id === assistantMsgId || m.id === '__loading__'
+                ? { ...m, thinking: (m.thinking ?? '') + token }
+                : m
+            )
+          );
+        },
+        // onThinkingDone — set the duration once thinking finishes
+        (duration_s: number) => {
+          setMessages(prev =>
+            prev.map(m =>
+              m.id === assistantMsgId || m.id === '__loading__'
+                ? { ...m, thinkingDuration: duration_s }
+                : m
+            )
+          );
+        },
+        // onToolResult — append streaming tool results
+        (toolResult) => {
+          setMessages(prev =>
+            prev.map(m =>
+              m.id === assistantMsgId || m.id === '__loading__'
+                ? {
+                    ...m,
+                    toolResults: {
+                      ...(m.toolResults ?? {}),
+                      [toolResult.tool]: [
+                        ...(m.toolResults?.[toolResult.tool] ?? []),
+                        toolResult.chunk
+                      ]
+                    }
+                  }
+                : m
+            )
+          );
+        },
       );
     } catch (err: any) {
       if (err.name !== 'AbortError') {

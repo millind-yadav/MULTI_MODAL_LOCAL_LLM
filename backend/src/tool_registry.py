@@ -21,7 +21,7 @@ import sys
 import textwrap
 import logging
 from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, Optional, AsyncGenerator, AsyncGenerator, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -31,9 +31,10 @@ logger = logging.getLogger(__name__)
 @dataclass
 class ToolDef:
     name: str
-    description: str           # shown verbatim in LLM system prompt
-    fn: Callable[[str], str]   # sync (query: str) -> output_text
-    category: str = "general"  # used for routing, source tagging, status messages
+    description: str                                          # shown verbatim in LLM system prompt
+    fn: Callable[[str], str]                                  # sync (query: str) -> output_text
+    category: str = "general"                                 # used for routing, source tagging, status messages
+    async_fn: Optional[Callable[[str], AsyncGenerator[str, None]]] = None  # async generator for streaming results
 
 
 # ── Tool: calculator ───────────────────────────────────────────────────────────
@@ -195,6 +196,18 @@ def _web_wrapper(query: str) -> str:
     return _web_search(query)
 
 
+async def _web_async_wrapper(query: str):
+    """Async generator wrapper for streaming web search results."""
+    from .tools import _web_search_async
+    async for chunk in _web_search_async(query):
+        yield chunk
+
+
+def _summarize_wrapper(query: str) -> str:
+    from .tools import summarize_document
+    return summarize_document(filename_hint=query)
+
+
 # ── REGISTRY ───────────────────────────────────────────────────────────────────
 # Add new tools here — REGISTRY order determines the order shown in the LLM prompt.
 
@@ -202,19 +215,33 @@ REGISTRY: dict[str, ToolDef] = {
     "pdf_search": ToolDef(
         name="pdf_search",
         description=(
-            "Search the user's uploaded PDF documents "
-            "(CVs, resumes, reports, any uploaded file)."
+            "Search the user's uploaded PDF documents for specific information "
+            "(CVs, resumes, reports, any uploaded file). "
+            "Use for targeted questions like 'What are the skills?' or 'Where did they work?'."
         ),
         fn=_pdf_wrapper,
+        category="rag",
+    ),
+    "summarize_document": ToolDef(
+        name="summarize_document",
+        description=(
+            "Retrieve the FULL contents of an uploaded document for summarisation. "
+            "Use this — NOT pdf_search — when the user asks to summarise, overview, "
+            "or describe the entire document. "
+            "Action Input: filename (optional) or empty string to get all documents."
+        ),
+        fn=_summarize_wrapper,
         category="rag",
     ),
     "web_search": ToolDef(
         name="web_search",
         description=(
-            "Search the internet for live/current information, "
-            "news, recent events, prices, sports scores, and real-world facts."
+            "Search the internet using SearXNG (aggregates Google, Bing, DuckDuckGo) "
+            "for live/current information, news, recent events, prices, sports scores, "
+            "and real-world facts. Handles typo correction and intent-based ranking."
         ),
         fn=_web_wrapper,
+        async_fn=_web_async_wrapper,
         category="web",
     ),
     "calculator": ToolDef(

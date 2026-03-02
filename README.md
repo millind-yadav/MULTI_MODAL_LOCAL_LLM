@@ -1,37 +1,187 @@
-# MULTI_MODAL_LOCAL_LLM
- 
-Local-first chat assistant with PDF RAG, web search, streaming tokens, and audio I/O.
+<div align="center">
 
-Overview
---------
-- Purpose: run a private local LLM-powered chat app that can answer general questions,
-	search the web, and answer questions about uploaded PDFs using a ChromaDB vector store.
-- Frontend: React + Vite UI with streaming token rendering, stop button, status indicators,
-	and sources panel.
-- Backend: FastAPI server that routes queries (smart router) to either direct LLM calls,
-	a DuckDuckGo web search, or a PDF RAG search. Uses Ollama as the local LLM provider.
+# 🧠 Multi-Modal Local LLM
 
-Quickstart (development)
-------------------------
-1. Start Ollama locally and ensure your target model is available (default `llama3.2`).
-2. Create and activate the Python venv, install backend deps:
+**A fully private, local-first AI chat assistant — no cloud, no API keys, no data leaving your machine.**
 
-```bash
-cd backend
-/path/to/venv/bin/python -m venv venv     # if you don't have one
-source venv/bin/activate
-/path/to/venv/bin/pip install -r requirements.txt
-# or from repo root: venv/bin/pip install -r backend/requirements.txt
+[![Python](https://img.shields.io/badge/Python-3.11+-3776AB?style=flat&logo=python&logoColor=white)](https://python.org)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.111-009688?style=flat&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
+[![React](https://img.shields.io/badge/React-18-61DAFB?style=flat&logo=react&logoColor=black)](https://react.dev)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?style=flat&logo=typescript&logoColor=white)](https://typescriptlang.org)
+[![Ollama](https://img.shields.io/badge/Ollama-Local%20LLM-black?style=flat)](https://ollama.com)
+[![ChromaDB](https://img.shields.io/badge/ChromaDB-Vector%20Store-FF6F00?style=flat)](https://trychroma.com)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+</div>
+
+---
+
+## ✨ Features
+
+| Feature | Description |
+|---|---|
+| 💬 **Streaming Chat** | Real-time token-by-token streaming via Server-Sent Events (SSE) |
+| 🔍 **Web Search** | Live DuckDuckGo search with cited sources — no API key needed |
+| 📄 **PDF RAG** | Upload PDFs and ask questions; retrieves relevant chunks via ChromaDB |
+| 🎙️ **Voice I/O** | Speech-to-text (Whisper) and text-to-speech (gTTS) |
+| 🔀 **Smart Router** | Automatically classifies each query → direct LLM / web search / PDF RAG |
+| 🗂️ **Multi-Session** | Persistent chat history across sessions stored in local SQLite |
+| 🧩 **Model Picker** | Switch between any locally available Ollama model from the UI |
+| 🐳 **Docker Support** | Full `docker-compose` stack: Ollama + SearXNG + Backend + Frontend |
+| 🔒 **100% Private** | All inference, embeddings, and storage happen on your own hardware |
+
+---
+
+## 🏗️ Architecture
+
+```mermaid
+graph TD
+    User(["👤 User<br/>(Browser :3000)"])
+
+    subgraph Frontend ["Frontend — React + Vite"]
+        UI["Chat UI<br/>(ChatArea, InputArea, Sidebar)"]
+        SSE["SSE Stream Parser<br/>(api.ts → streamMessage)"]
+        Hooks["useChat Hook<br/>(session lifecycle, stop/abort)"]
+    end
+
+    subgraph Backend ["Backend — FastAPI :8000"]
+        Router["Smart Query Router<br/>(agent._classify)"]
+        LLM["LLM Engine<br/>(ChatOllama via langchain-ollama)"]
+        PDFTool["PDF RAG Tool<br/>(ChromaDB + MiniLM embeddings)"]
+        WebTool["Web Search Tool<br/>(DuckDuckGo / ddgs)"]
+        AudioSvc["Audio Service<br/>(Whisper STT + gTTS TTS)"]
+        DB["SQLite Storage<br/>(sessions + messages)"]
+    end
+
+    subgraph Local ["Local Services"]
+        Ollama["🦙 Ollama<br/>:11434<br/>(Llama 3.2 / any model)"]
+        Chroma["🗄️ ChromaDB<br/>(data/vector_store)"]
+        SQLite["💾 SQLite<br/>(data/chat_history.db)"]
+    end
+
+    User --> UI
+    UI --> Hooks --> SSE
+    SSE -->|"POST /chat/stream"| Router
+    SSE -->|"POST /upload"| PDFTool
+    SSE -->|"POST /audio/transcribe"| AudioSvc
+
+    Router -->|"direct"| LLM
+    Router -->|"web"| WebTool
+    Router -->|"pdf"| PDFTool
+
+    LLM --> Ollama
+    PDFTool --> Chroma
+    Router --> DB
+    DB --> SQLite
+
+    Ollama -.->|"streamed tokens"| SSE
 ```
 
-3. Run the backend (from repo root or `backend/`):
+---
 
-```bash
-cd backend
-/path/to/venv/bin/uvicorn main:app --reload --port 8000
+## 🔄 Request Lifecycle
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant FE as Frontend
+    participant BE as FastAPI
+    participant R as Router
+    participant T as Tool (Web/PDF)
+    participant LLM as Ollama
+
+    U->>FE: Types message & hits Send
+    FE->>BE: POST /chat/stream (SSE)
+    BE->>R: _classify(message)
+
+    alt Web Query
+        R->>T: DuckDuckGo search
+        T-->>BE: formatted results
+        BE-->>FE: event: sources
+    else PDF Query
+        R->>T: ChromaDB vector search
+        T-->>BE: top-k chunks
+        BE-->>FE: event: sources
+    end
+
+    BE->>LLM: llm.astream(messages + context)
+    loop Streaming tokens
+        LLM-->>BE: token
+        BE-->>FE: event: token
+        FE-->>U: appends to message bubble
+    end
+
+    BE-->>FE: event: done
+    BE->>BE: save_message(SQLite)
 ```
 
-4. Run the frontend (from `frontend/`):
+---
+
+## 🗂️ Project Structure
+
+```
+├── backend/
+│   ├── main.py               # FastAPI app & all route definitions
+│   ├── requirements.txt
+│   └── src/
+│       ├── agent.py          # Smart router + chat / chat_stream logic
+│       ├── audio.py          # Whisper STT + gTTS TTS
+│       ├── config.py         # Pydantic settings (env vars, paths)
+│       ├── export.py         # Conversation PDF export (ReportLab)
+│       ├── llm_engine.py     # ChatOllama factory + health check
+│       ├── research.py       # Extended research pipeline
+│       ├── storage.py        # Async SQLite session/message persistence
+│       ├── tool_registry.py  # LangChain Tool wrappers
+│       └── tools.py          # PDF ingest/RAG + DuckDuckGo web search
+├── frontend/
+│   └── src/
+│       ├── api.ts            # Axios REST + SSE streamMessage helper
+│       ├── App.tsx           # Root component, model state
+│       ├── components/
+│       │   ├── ChatArea.tsx  # Message list + empty-state hints
+│       │   ├── InputArea.tsx # Textarea, mic, PDF upload, model picker
+│       │   ├── Message.tsx   # Bubble renderer + markdown + sources panel
+│       │   ├── Sidebar.tsx   # Session list + new chat
+│       │   └── ...
+│       ├── hooks/
+│       │   └── useChat.ts    # Core chat state & streaming orchestration
+│       └── types/index.ts    # Shared TypeScript interfaces
+├── data/
+│   ├── knowledge_base/       # Uploaded PDFs
+│   ├── vector_store/         # ChromaDB persistence
+│   └── chat_history.db       # SQLite DB
+└── docker-compose.yml        # Full stack: Ollama + SearXNG + Backend + Frontend
+```
+
+---
+
+## 🚀 Getting Started
+
+### Prerequisites
+
+- [Ollama](https://ollama.com) installed and running locally
+- Python 3.11+
+- Node.js 18+
+
+### 1 — Pull an LLM model
+
+```bash
+ollama pull llama3.2
+```
+
+### 2 — Backend
+
+```bash
+# From repo root
+python -m venv venv
+source venv/bin/activate          # Windows: venv\Scripts\activate
+pip install -r backend/requirements.txt
+
+cd backend
+uvicorn main:app --reload --port 8000
+```
+
+### 3 — Frontend
 
 ```bash
 cd frontend
@@ -39,45 +189,73 @@ npm install
 npm run dev -- --port 3000
 ```
 
-Architecture & Data Flow
-------------------------
-- Frontend -> Backend via REST + SSE (/chat for sync, /chat/stream for streaming).
-- Backend uses Ollama (via `langchain-ollama`) for both non-streaming (`invoke`) and
-	streaming (`astream`) LLM responses.
-- PDF ingestion stores chunks and embeddings in a ChromaDB collection under `data/vector_store`.
-- Conversations and sessions are persisted in a local SQLite file at `data/chat_history.db`.
+Open **http://localhost:3000** in your browser.
 
-Important Endpoints
--------------------
-- `POST /chat/stream` — stream assistant replies via SSE (`status`, `token`, `sources`, `done`).
-- `POST /chat` — non-streaming chat endpoint.
-- `POST /upload` — upload PDF and ingest into ChromaDB.
-- `GET /sessions`, `POST /sessions`, `GET /sessions/{id}/messages`, `DELETE /sessions/{id}` — session management.
-- `POST /audio/transcribe`, `GET /audio/synthesize` — audio STT/TTS endpoints.
+---
 
-File Map (high-level)
-----------------------
+## 🐳 Docker (Full Stack)
 
-Backend (backend/src)
-- `config.py` — central `settings` (OLLAMA_BASE_URL, OLLAMA_MODEL, paths, embedding model, CORS origins).
-- `llm_engine.py` — builds and returns `ChatOllama` instances; health-check for Ollama; embedding factory.
-- `agent.py` — conversation router and core chat logic.
-	- `_classify(message)` → routes to `direct` | `web` | `pdf` using regex keyword lists.
-	- `_build_messages(system, history, user_message)` → constructs LangChain message list.
-	- `chat(session_id, user_message, model)` → synchronous request/response flow calling `llm.invoke()`.
-	- `chat_stream(session_id, user_message, model)` → streaming flow using `llm.astream()` and yielding SSE events.
-- `tools.py` — PDF ingestion and RAG (`ingest_pdf`, `_pdf_search`) and web search (`_web_search` using `ddgs`).
-	- `_get_vector_store()` — lazy initialise ChromaDB collection and embedding function.
-- `storage.py` — async SQLite session/message persistence (`init_db`, `create_session`, `save_message`, `get_messages`).
-- `audio.py` — Whisper-based transcription and gTTS-based TTS helpers.
+Spin up the entire stack — Ollama, SearXNG, backend, and frontend — with a single command:
 
-Frontend (frontend/src)
-- `api.ts` — Axios wrapper plus `streamMessage()` which parses SSE events (`status`, `token`, `sources`).
-- `types/index.ts` — TypeScript interfaces: `Session`, `Message`, `Source`, request/response bodies.
-- `hooks/useChat.ts` — main chat hook: session lifecycle, `sendMessage()` (streaming), `stopGeneration()`.
-- `components/Message.tsx` — message bubble, streaming status chip, markdown rendering, sources panel.
-- `components/InputArea.tsx` — textarea, send/stop button, model picker, PDF upload, mic recording.
-- `components/ChatArea.tsx` — chat message list and empty-state hints.
+```bash
+docker compose up --build
+```
+
+| Service | URL |
+|---|---|
+| Frontend | http://localhost:3000 |
+| Backend API | http://localhost:8000 |
+| Ollama | http://localhost:11434 |
+| SearXNG | http://localhost:8888 |
+
+> **Tip:** On first run, pull a model into the running Ollama container:
+> ```bash
+> docker exec -it ollama ollama pull llama3.1:8b
+> ```
+
+---
+
+## 📡 API Reference
+
+| Method | Endpoint | Description |
+|---|---|---|
+| `POST` | `/chat/stream` | Streaming SSE chat (`status` → `sources` → `token` → `done`) |
+| `POST` | `/chat` | Non-streaming chat response |
+| `POST` | `/upload` | Upload a PDF and ingest into ChromaDB |
+| `GET` | `/models` | List locally available Ollama models |
+| `GET` | `/sessions` | List all chat sessions |
+| `POST` | `/sessions` | Create a new session |
+| `GET` | `/sessions/{id}/messages` | Retrieve message history for a session |
+| `DELETE` | `/sessions/{id}` | Delete a session |
+| `POST` | `/audio/transcribe` | Transcribe audio to text (Whisper) |
+| `GET` | `/audio/synthesize` | Convert text to speech (gTTS) |
+
+---
+
+## 🛠️ Tech Stack
+
+**Backend**
+- [FastAPI](https://fastapi.tiangolo.com) + [Uvicorn](https://www.uvicorn.org) — async REST & SSE server
+- [LangChain](https://langchain.com) + [langchain-ollama](https://pypi.org/project/langchain-ollama/) — LLM orchestration
+- [Ollama](https://ollama.com) — local model serving (Llama 3.2, Mistral, Gemma, …)
+- [ChromaDB](https://trychroma.com) — vector store for PDF RAG
+- [sentence-transformers](https://sbert.net) — local `all-MiniLM-L6-v2` embeddings (no OpenAI key)
+- [OpenAI Whisper](https://github.com/openai/whisper) — local speech-to-text
+- [gTTS](https://gtts.readthedocs.io) — text-to-speech
+- [ddgs](https://pypi.org/project/ddgs/) — DuckDuckGo web search (no API key)
+- [aiosqlite](https://github.com/omnilib/aiosqlite) — async SQLite session storage
+
+**Frontend**
+- [React 18](https://react.dev) + [TypeScript](https://typescriptlang.org) — UI
+- [Vite](https://vitejs.dev) — dev server & bundler
+- [Tailwind CSS](https://tailwindcss.com) — styling
+- [ReactMarkdown](https://github.com/remarkjs/react-markdown) + [react-syntax-highlighter](https://github.com/react-syntax-highlighter/react-syntax-highlighter) — message rendering
+
+---
+
+## 📄 License
+
+MIT — see [LICENSE](LICENSE) for details.
 - `components/Sidebar.tsx` — session list and New Chat button.
 - `App.tsx` — wires everything together.
 

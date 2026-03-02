@@ -27,7 +27,10 @@ Why this beats static routing:
 
 # ── Imports ────────────────────────────────────────────────────────────────────
 import asyncio
+import base64
+from datetime import datetime
 import json
+import logging
 import re
 import time
 import uuid
@@ -35,13 +38,16 @@ import warnings
 from typing import AsyncGenerator
 
 from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
-
+from langchain_core.prompts import PromptTemplate
 warnings.filterwarnings("ignore", category=DeprecationWarning, module="langchain")
 
 from .llm_engine import get_llm
 from .tool_registry import REGISTRY
-from .tools import has_documents
+from .tools import has_documents, analyze_image_bytes
 from . import storage
+
+# ── Logging ────────────────────────────────────────────────────────────────────
+logger = logging.getLogger(__name__)
 
 
 # ── Constants ──────────────────────────────────────────────────────────────────
@@ -49,6 +55,19 @@ from . import storage
 _MAX_REACT_ITER  = 4     # max tool calls per user turn
 _TOKEN_THRESHOLD = 3000  # estimated tokens; compress history beyond this
 _KEEP_RECENT     = 6     # messages to always keep verbatim (= 3 full turns)
+_LLM_TIMEOUT     = 120   # seconds before giving up on a single LLM call
+def get_current_datetime():
+    # Returns the formatted string for the partial variable
+
+    return datetime.now().strftime("%A, %B %d, %Y | %H:%M:%S")
+# Readable labels for trace & status events — keyed by tool category
+current_date_time = datetime.now().strftime("%A, %B %d, %Y | %H:%M:%S")
+_SECTION_LABEL: dict[str, str] = {
+    "rag":  "Document Search",
+    "web":  "Web Search",
+    "math": "Calculator",
+    "code": "Code Execution",
+}
 
 
 # ── System prompts ─────────────────────────────────────────────────────────────
@@ -58,6 +77,7 @@ def _build_react_system(has_docs: bool) -> str:
     Build the ReAct system prompt dynamically from the tool REGISTRY.
     Tool descriptions and names are read at call-time so adding a new tool to
     REGISTRY automatically updates every agent prompt.
+    Current Date and Time: {{$now}}
     """
     docs_status = (
         """⚠️  IMPORTANT: The user HAS uploaded documents (CV, resume, PDF files) to the knowledge base.
@@ -69,7 +89,9 @@ def _build_react_system(has_docs: bool) -> str:
     tool_lines = "\n".join(
         f"  {name:<12} — {t.description}" for name, t in REGISTRY.items()
     )
-    return f"""You are a reasoning agent. Your job is to decide whether any tools are needed
+    current_date_time = datetime.now().strftime("%A, %B %d, %Y | %H:%M:%S")
+    
+    return f"""You are a reasoning agent.Current date and time  is {current_date_time}. Your job is to decide whether any tools are needed
 to answer the user's question, then call them one at a time.
 
 {docs_status}
@@ -109,7 +131,10 @@ MUST use calculator for: arithmetic, algebraic expressions, unit conversions, an
 MUST use code_exec for: generating sequences/series, running algorithms, verifying code output.
   → Input must be Python code that prints its result.
 
-MUST use pdf_search first when the user asks about their CV, resume, skills, experience, or any uploaded file.
+MUST use summarize_document when the user asks to summarise, overview, or describe the entire document/PDF/CV.
+  → Action Input: the filename if mentioned, otherwise empty string.
+
+MUST use pdf_search for specific questions about CV/resume content (skills, experience, education, projects).
 
   → If you are even slightly unsure whether web_search is needed, call web_search.
 
@@ -117,11 +142,24 @@ You may call tools up to 4 times total with different queries.
 Action Input must be specific and precise — not the raw user question."""
 
 
-_DIRECT_SYSTEM = """You are a helpful, accurate AI assistant running fully locally on the user's machine.
-Answer the user's question directly and factually. Be concise. Do not make up information."""
+_DIRECT_SYSTEM = """You are a highly knowledgeable AI assistant running fully locally on the user's machine.
+Today's date and time: {current_date_time}
+When responding, follow these formatting guidelines:
+- Use **bold** for key terms, names, and important concepts
+- Use bullet points (•) and numbered lists to organize information
+- Use ## headers to separate major sections in longer responses
+- Use emojis sparingly to highlight section types (e.g., 📌 ✅ ⚠️ 🔍 💡)
+- Include relevant examples, context, and explanations
+- For images: thoroughly describe text content, visual elements, design choices, color scheme, and likely purpose
+- For technical questions: include code snippets with explanations
+- For factual questions: provide comprehensive, well-structured answers
+
+Always aim for thorough, well-organized responses. Never give bare one-line answers.
+Do not make up information. If unsure, say so."""
 
 
 _SUMMARISE_SYSTEM = """You are a conversation memory compressor.
+Today's date and time: {current_date_time}
 Your only job is to produce a concise but complete summary of the messages provided.
 Preserve: all key facts, decisions made, user preferences, topics discussed, and any results returned.
 Do NOT add opinions. Write plain prose, no headers or bullet points.
@@ -136,15 +174,21 @@ New messages to incorporate:
 Write the updated summary now:"""
 
 
-_FINAL_ANSWER_SYSTEM = """You are a helpful AI assistant. The following search results were retrieved to answer the user's question.
-Read them carefully and write a clear, direct answer using the actual content — not just the source names.
+_FINAL_ANSWER_SYSTEM = """You are a helpful AI assistant.
+Today's date and time: {current_date_time}
+The following search results were retrieved to answer the user's question.
+Read them carefully and write a clear, detailed answer using the actual content — not just the source names.
 
 {context_block}
 
 Instructions:
 - Extract and present the ACTUAL information from the results above (headlines, facts, figures, details).
 - Do NOT just list website names or tell the user where to find the answer. Give the answer directly.
+- Use **bold** for key terms and important information.
+- Use ## headers to separate major sections when appropriate.
 - Use numbered bullets for lists (news items, results, steps, etc.).
+- Use emojis sparingly to highlight sections (e.g., 📌 ✅ ⚠️ 🔍 💡).
+- Provide thorough, well-structured responses — not short summaries.
 - After your answer, add a "Sources:" line listing the URLs as [1] url, [2] url, etc.
 - If the results don't contain enough information to answer properly, say so and give what you can."""
 
@@ -195,7 +239,7 @@ async def _maybe_compress(
         turns=turns_text,
     )
 
-    llm  = get_llm(streaming=False, model=model)
+    llm  = get_llm(streaming=False, model=model)  # needs full output length for summaries
     loop = asyncio.get_running_loop()
 
     def _summarise() -> str:
@@ -345,9 +389,10 @@ def _parse_react(text: str) -> dict:
 # ── Non-streaming chat ─────────────────────────────────────────────────────────
 
 async def chat(session_id: str, user_message: str, model: str | None = None) -> str:
-    history = await storage.get_messages(session_id)
-    llm     = get_llm(streaming=False, model=model)
-    loop    = asyncio.get_running_loop()
+    history  = await storage.get_messages(session_id)
+    llm_plan = get_llm(streaming=False, model=model, planning=True)  # ReAct routing
+    llm_ans  = get_llm(streaming=False, model=model)                 # final answer
+    loop     = asyncio.get_running_loop()
 
     # ── Context compression: summarise old turns if history is long ──────────────
     summary, history = await _maybe_compress(session_id, history, model)
@@ -367,9 +412,9 @@ async def chat(session_id: str, user_message: str, model: str | None = None) -> 
     context_parts: list[tuple[str, str, str]] = []
 
     # ── Pre-check: force web search for time-sensitive queries ──────────────
-    # llama3.2 (3B) often ignores ReAct instructions for news queries.
-    # We bypass its routing decision and run web_search directly.
-    if _needs_web_search(user_message) and not has_documents():
+    # Small models often ignore ReAct instructions for news queries.
+    # We bypass the LLM routing decision and run web_search directly.
+    if _needs_web_search(user_message):
         result, _ = await loop.run_in_executor(
             None, _run_tool_sync, "web_search", user_message
         )
@@ -378,7 +423,7 @@ async def chat(session_id: str, user_message: str, model: str | None = None) -> 
 
     for _ in range(_MAX_REACT_ITER):
         try:
-            response = llm.invoke(react_messages)
+            response = llm_plan.invoke(react_messages)
             output   = response.content.strip()
         except Exception:
             break
@@ -394,24 +439,20 @@ async def chat(session_id: str, user_message: str, model: str | None = None) -> 
         react_messages.append(HumanMessage(content=f"Observation:\n{result}"))
 
     # ── Build final answer ─────────────────────────────────────────────────────
-    _SECTION_LABEL = {
-        "rag":  "Document Search",
-        "web":  "Web Search",
-        "math": "Calculator",
-        "code": "Code Execution",
-    }
     if context_parts:
         sections = [
             f"[{_SECTION_LABEL.get(REGISTRY[t].category if t in REGISTRY else 'general', t)} — query: '{q}']\n{r}"
             for t, q, r in context_parts
         ]
-        system   = _FINAL_ANSWER_SYSTEM.format(context_block="\n\n---\n\n".join(sections))
+        system   = _FINAL_ANSWER_SYSTEM.format(context_block="\n\n---\n\n".join(sections),
+                                               current_date_time=datetime.now().strftime("%A, %B %d, %Y | %H:%M:%S"))
         messages = _no_history(system, user_message)
     else:
-        messages = _with_history(_DIRECT_SYSTEM, history, user_message, summary=summary)
+        system = _DIRECT_SYSTEM.format(current_date_time=current_date_time)
+        messages = _with_history(system, history, user_message, summary=summary)
 
     try:
-        response = llm.invoke(messages)
+        response = llm_ans.invoke(messages)
         reply    = response.content.strip() if hasattr(response, "content") else str(response).strip()
         if not reply:
             reply = "Sorry, I couldn't generate a response."
@@ -426,14 +467,40 @@ async def chat(session_id: str, user_message: str, model: str | None = None) -> 
 # ── Streaming chat ─────────────────────────────────────────────────────────────
 
 async def chat_stream(
-    session_id: str, user_message: str, model: str | None = None
+    session_id: str, user_message: str, model: str | None = None,
+    image_b64: str | None = None,
 ) -> AsyncGenerator[dict, None]:
 
     history    = await storage.get_messages(session_id)
-    llm_fast   = get_llm(streaming=False, model=model)   # planning phase
-    llm_stream = get_llm(streaming=True,  model=model)   # answer phase
-    loop       = asyncio.get_event_loop()
+    llm_fast   = get_llm(streaming=False, model=model, planning=True)  # planning phase
+    llm_stream = get_llm(streaming=True,  model=model)                 # answer phase
+    loop       = asyncio.get_running_loop()
     full_reply: list[str] = []
+
+    # ── Vision: analyze image before ReAct loop ──────────────────────────────
+    image_context = ""
+    if image_b64:
+        yield {"event": "status", "data": "Analyzing image with vision model…"}
+        try:
+            try:
+                image_bytes = base64.b64decode(image_b64, validate=True)
+            except Exception:
+                yield {"event": "status", "data": "⚠️ Invalid image data — skipping vision analysis"}
+                image_b64 = None
+                image_bytes = b""
+            if image_bytes:
+                image_context = await asyncio.to_thread(
+                    analyze_image_bytes, image_bytes, user_message
+                )
+            # Inject vision result into user message so all downstream tools
+            # (pdf_search, web_search, etc.) have full context
+            user_message = (
+                f"{user_message}\n\n"
+                f"[Image Analysis]\n{image_context}"
+            ) if user_message.strip() else f"[Image Analysis]\n{image_context}"
+        except Exception as e:
+            logger.warning(f"Vision analysis failed: {e}")
+            yield {"event": "status", "data": "Image analysis failed — continuing with text only"}
 
     # ── Trace recording ─────────────────────────────────────────────────────
     trace_id    = str(uuid.uuid4())
@@ -461,18 +528,58 @@ async def chat_stream(
     context_parts: list[tuple[str, str, str]] = []
     all_sources:   list[dict] = []
 
+    # ── Pre-check: search documents if they exist ───────────────────────────────
+    # When docs are uploaded, automatically search them for EVERY query.
+    # This ensures RAG context is always included in the answer.
+    if has_documents():
+        yield {"event": "status", "data": f'Searching your documents for "{user_message}"…'}
+        _step_t = time.monotonic()
+        try:
+            result, sources = await loop.run_in_executor(
+                None, _run_tool_sync, "pdf_search", user_message
+            )
+            all_sources.extend(sources)
+            context_parts.append(("pdf_search", user_message, result))
+            trace_steps.append({
+                "step": 1, "thought": "Documents uploaded — auto-routing to pdf_search.",
+                "tool": "pdf_search", "tool_input": user_message,
+                "observation": result[:400],
+                "duration_ms": int((time.monotonic() - _step_t) * 1000),
+            })
+            if sources:
+                yield {"event": "sources", "data": json.dumps(sources)}
+            react_messages.append(HumanMessage(content=f"Observation:\n{result}"))
+        except Exception as e:
+            logger.error(f"PDF search failed: {e}")
+
     # ── Pre-check: force web search for time-sensitive queries ────────────────
     # Bypasses small-model routing failures for news / trending / current queries.
-    if _needs_web_search(user_message) and not has_documents():
+    if _needs_web_search(user_message):
         yield {"event": "status", "data": f'Searching the web for "{user_message}"…'}
         _step_t = time.monotonic()
-        result, sources = await loop.run_in_executor(
-            None, _run_tool_sync, "web_search", user_message
-        )
+        
+        # ── Use async streaming if web_search has async_fn ──
+        web_tool = REGISTRY.get("web_search")
+        if web_tool and web_tool.async_fn:
+            result_chunks = []
+            async for chunk in web_tool.async_fn(user_message):
+                result_chunks.append(chunk)
+                yield {"event": "tool_result", "data": json.dumps({
+                    "tool": "web_search",
+                    "chunk": chunk,
+                    "is_final": False
+                })}
+            result = "\n\n---\n\n".join(result_chunks) if result_chunks else ""
+            sources = []
+        else:
+            result, sources = await loop.run_in_executor(
+                None, _run_tool_sync, "web_search", user_message
+            )
+        
         all_sources.extend(sources)
         context_parts.append(("web_search", user_message, result))
         trace_steps.append({
-            "step": 1, "thought": "Query contains time-sensitive keywords — auto-routing to web_search.",
+            "step": len(trace_steps) + 1, "thought": "Query contains time-sensitive keywords — auto-routing to web_search.",
             "tool": "web_search", "tool_input": user_message,
             "observation": result[:400],
             "duration_ms": int((time.monotonic() - _step_t) * 1000),
@@ -512,9 +619,26 @@ async def chat_stream(
         yield {"event": "status", "data": _STATUS_MSG.get(category, f'Running {tool_name}…')}
 
         _step_t = time.monotonic()
-        result, sources = await loop.run_in_executor(
-            None, _run_tool_sync, tool_name, tool_input
-        )
+        
+        # ── Use async streaming if available, otherwise fall back to sync ──
+        if tool_obj and tool_obj.async_fn:
+            # Stream results progressively
+            result_chunks = []
+            async for chunk in tool_obj.async_fn(tool_input):
+                result_chunks.append(chunk)
+                yield {"event": "tool_result", "data": json.dumps({
+                    "tool": tool_name,
+                    "chunk": chunk,
+                    "is_final": False
+                })}
+            result = "\n\n---\n\n".join(result_chunks) if result_chunks else ""
+            sources = []  # TODO: extract sources from async results if needed
+        else:
+            # Fall back to sync execution
+            result, sources = await loop.run_in_executor(
+                None, _run_tool_sync, tool_name, tool_input
+            )
+        
         _step_num += 1
         all_sources.extend(sources)
         context_parts.append((tool_name, tool_input, result))
@@ -533,40 +657,145 @@ async def chat_stream(
         react_messages.append(HumanMessage(content=f"Observation:\n{result}"))
 
     # ── Phase 2: Stream final answer ───────────────────────────────────────────
-    _SECTION_LABEL_S = {
-        "rag":  "Document Search",
-        "web":  "Web Search",
-        "math": "Calculator",
-        "code": "Code Execution",
-    }
     if context_parts:
         sections = [
-            f"[{_SECTION_LABEL_S.get(REGISTRY[t].category if t in REGISTRY else 'general', t)} — query: '{q}']\n{r}"
+            f"[{_SECTION_LABEL.get(REGISTRY[t].category if t in REGISTRY else 'general', t)} — query: '{q}']\n{r}"
             for t, q, r in context_parts
         ]
-        system   = _FINAL_ANSWER_SYSTEM.format(context_block="\n\n---\n\n".join(sections))
+        system   = _FINAL_ANSWER_SYSTEM.format(
+            context_block="\n\n---\n\n".join(sections),
+            current_date_time=get_current_datetime()  # <-- Add this!
+        )
         messages = _no_history(system, user_message)
     else:
-        messages = _with_history(_DIRECT_SYSTEM, history, user_message, summary=summary)
+        messages = _with_history(
+            _DIRECT_SYSTEM.format(current_date_time=get_current_datetime()),
+            history, 
+            user_message,
+            summary=summary
+        )
+
+    # ── Streaming with thinking support ───────────────────────────────────────
+    # Two thinking formats exist across models:
+    #   • qwen3 / qwen3-vl  → thinking in chunk.additional_kwargs['thinking']
+    #   • deepseek-r1       → thinking inline as <think>...</think> in chunk.content
+    # We handle both, emit live "thinking_token" events, and strip thinking from
+    # the saved reply so history only contains the clean answer.
+    _think_state:   str         = "normal"   # "normal" | "in_think"
+    _think_buf:     list[str]   = []
+    _partial_buf:   str         = ""
+    _think_start:   float | None = None
+    _thinking_done: bool         = False
+    _first_token_t: float | None = None   # for TTFT measurement
 
     try:
         async for chunk in llm_stream.astream(messages):
-            token = chunk.content if hasattr(chunk, "content") else str(chunk)
-            if token:
-                full_reply.append(token)
-                yield {"event": "token", "data": token}
+            # ── qwen3-style: thinking in additional_kwargs ─────────────────
+            thinking_kw = (
+                chunk.additional_kwargs.get("reasoning_content", "")
+                if hasattr(chunk, "additional_kwargs") else ""
+            )
+            if thinking_kw:
+                if _think_start is None:
+                    _think_start = time.monotonic()
+                yield {"event": "thinking_token", "data": thinking_kw}
+                continue   # never part of the answer
+
+            raw = chunk.content if hasattr(chunk, "content") else str(chunk)
+            if not raw:
+                continue
+
+            # ── deepseek-r1-style: <think>...</think> in content ───────────
+            _partial_buf += raw
+            while _partial_buf:
+                if _think_state == "normal":
+                    if "<think>" in _partial_buf:
+                        before, _, rest = _partial_buf.partition("<think>")
+                        if before:
+                            # Emit any content before <think> as a normal token
+                            if not _thinking_done and _think_start is not None:
+                                _thinking_done = True
+                                yield {"event": "thinking_done", "data": json.dumps({"duration_s": int(time.monotonic() - _think_start)})}
+                            if _first_token_t is None:
+                                _first_token_t = time.monotonic()
+                            full_reply.append(before)
+                            yield {"event": "token", "data": before}
+                        _think_state = "in_think"
+                        _think_start = _think_start or time.monotonic()
+                        _partial_buf = rest
+                    elif any(_partial_buf.endswith(p)
+                             for p in ("<", "<t", "<th", "<thi", "<thin", "<think")):
+                        break  # wait for more — possible <think> start
+                    else:
+                        # Plain answer token (not inside think block)
+                        if not _thinking_done and _think_start is not None:
+                            _thinking_done = True
+                            yield {"event": "thinking_done", "data": json.dumps({"duration_s": int(time.monotonic() - _think_start)})}
+                        if _first_token_t is None:
+                            _first_token_t = time.monotonic()
+                        full_reply.append(_partial_buf)
+                        yield {"event": "token", "data": _partial_buf}
+                        _partial_buf = ""
+
+                else:  # in_think
+                    if "</think>" in _partial_buf:
+                        thinking_content, _, rest = _partial_buf.partition("</think>")
+                        if thinking_content:
+                            yield {"event": "thinking_token", "data": thinking_content}
+                        _think_state = "normal"
+                        _partial_buf = rest
+                        # Emit thinking_done when we exit the think block
+                        if not _thinking_done:
+                            _thinking_done = True
+                            duration_s = int(time.monotonic() - (_think_start or time.monotonic()))
+                            yield {"event": "thinking_done", "data": json.dumps({"duration_s": duration_s})}
+                    elif any(_partial_buf.endswith(p)
+                             for p in ("<", "</", "</t", "</th", "</thi",
+                                       "</thin", "</think")):
+                        break  # wait for more — possible </think> end
+                    else:
+                        yield {"event": "thinking_token", "data": _partial_buf}
+                        _partial_buf = ""
+
+        # Flush any remaining buffer content as a normal token
+        if _partial_buf and _think_state == "normal":
+            if _first_token_t is None:
+                _first_token_t = time.monotonic()
+            full_reply.append(_partial_buf)
+            yield {"event": "token", "data": _partial_buf}
+
+    except asyncio.CancelledError:
+        logger.info(f"Stream cancelled by client for session {session_id}")
     except Exception as e:
+        logger.error(f"Streaming failed for session {session_id}: {e}")
         yield {"event": "error", "data": str(e)}
 
+    # ── Fallback: ensure we never save an empty reply ────────────────────────
+    final_reply = "".join(full_reply).strip()
+    if not final_reply:
+        final_reply = "Sorry, I couldn't generate a response. Please try again."
+        yield {"event": "token", "data": final_reply}
+
     yield {"event": "done", "data": ""}
-    await storage.save_message(session_id, "user",      user_message)
-    await storage.save_message(session_id, "assistant", "".join(full_reply))
-    # Persist the full ReAct trace for the observability dashboard
-    await storage.save_trace(
-        trace_id   = trace_id,
-        session_id = session_id,
-        user_query = user_message,
-        model      = model or "default",
-        steps      = trace_steps,
-        total_ms   = int((time.monotonic() - _t0) * 1000),
-    )
+
+    # ── Persist conversation + trace ─────────────────────────────────────────
+    try:
+        await storage.save_message(session_id, "user",      user_message)
+        await storage.save_message(session_id, "assistant", final_reply)
+    except Exception as e:
+        logger.error(f"Failed to save messages for session {session_id}: {e}")
+
+    try:
+        _total_ms = int((time.monotonic() - _t0) * 1000)
+        _ttft_ms  = int((_first_token_t - _t0) * 1000) if _first_token_t else _total_ms
+        await storage.save_trace(
+            trace_id   = trace_id,
+            session_id = session_id,
+            user_query = user_message,
+            model      = model or "default",
+            steps      = trace_steps,
+            total_ms   = _total_ms,
+            ttft_ms    = _ttft_ms,
+        )
+    except Exception as e:
+        logger.error(f"Failed to save trace {trace_id}: {e}")

@@ -53,7 +53,7 @@ function AppInner() {
 
   const activeSession = sessions.find(s => s.id === activeSessionId);
 
-  const handleSend = (text: string) => {
+  const handleSend = (text: string, imageB64?: string) => {
     setInputText('');
     if (researchMode) {
       if (isTooSmall(selectedModel)) {
@@ -67,7 +67,7 @@ function AppInner() {
         finish:      research.finish,
       });
     } else {
-      sendMessage(text, selectedModel);
+      sendMessage(text, selectedModel, imageB64);
     }
   };
 

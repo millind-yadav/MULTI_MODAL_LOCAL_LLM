@@ -5,36 +5,37 @@ export default {
   theme: {
     extend: {
       colors: {
-        void:    '#09081a',
-        surface: '#110f26',
-        panel:   '#160f2e',
-        card:    '#1c1838',
-        border:  '#2a2550',
+        void:    '#080808',
+        surface: '#0d0d0d',        // kept dark but dot grid adds texture
+        panel:   '#111111',
+        card:    '#1a1a1a',
+        border:  '#2a2010',
         accent: {
-          DEFAULT: '#22d3ee',
-          hover:   '#67e8f9',
-          dim:     '#0891b2',
+          DEFAULT: '#f59e0b',
+          hover:   '#fbbf24',
+          dim:     '#92400e',
         },
-        txtprimary:   '#e4e1f5',
-        txtsecondary: '#9b97c0',
-        txtmuted:     '#5c587a',
+        txtprimary:   '#fef3c7',
+        txtsecondary: '#fde68a',
+        txtmuted:     '#d97706',
       },
       fontFamily: {
         sans: ['Inter', 'system-ui', 'sans-serif'],
       },
       boxShadow: {
-        'accent-glow':  '0 0 12px 2px rgba(34,211,238,0.35)',
-        'accent-glow-lg': '0 0 24px 6px rgba(34,211,238,0.25)',
-        'purple-glow':  '0 0 16px 3px rgba(139,92,246,0.4)',
-        'card':         '0 4px 24px rgba(0,0,0,0.5)',
-        'card-hover':   '0 8px 32px rgba(0,0,0,0.6)',
-        'inset-border': 'inset 0 0 0 1px rgba(34,211,238,0.25)',
+        'accent-glow':    '0 0 12px 2px rgba(245,158,11,0.35)',
+        'accent-glow-lg': '0 0 24px 6px rgba(245,158,11,0.25)',
+        'purple-glow':    '0 0 16px 3px rgba(146,64,14,0.4)',
+        'card':           '0 4px 24px rgba(0,0,0,0.6)',
+        'card-hover':     '0 8px 32px rgba(0,0,0,0.7)',
+        'inset-border':   'inset 0 0 0 1px rgba(245,158,11,0.25)',
       },
       backgroundImage: {
-        'gradient-sidebar': 'linear-gradient(180deg, #1a1340 0%, #160f2e 100%)',
-        'gradient-accent':  'linear-gradient(135deg, #0891b2, #22d3ee)',
-        'gradient-user':    'linear-gradient(135deg, #5b21b6, #7c3aed)',
-        'dot-grid':         'radial-gradient(circle, rgba(42,37,80,0.7) 1px, transparent 1px)',
+        'gradient-sidebar': 'linear-gradient(180deg, #1a1200 0%, #111111 100%)',
+        'gradient-accent':  'linear-gradient(135deg, #92400e, #f59e0b)',
+        'gradient-user':    'linear-gradient(135deg, #78350f, #b45309)',
+        // ← more visible amber dots so the grid actually shows up
+        'dot-grid':         'radial-gradient(circle, rgba(245,158,11,0.15) 1px, transparent 1px)',
       },
       backgroundSize: {
         'dot-grid': '24px 24px',
@@ -53,12 +54,16 @@ export default {
           '50%':      { opacity: '1',   transform: 'scale(1)' },
         },
         'glow-pulse': {
-          '0%, 100%': { boxShadow: '0 0 8px 1px rgba(34,211,238,0.2)' },
-          '50%':      { boxShadow: '0 0 20px 4px rgba(34,211,238,0.5)' },
+          '0%, 100%': { boxShadow: '0 0 8px 1px rgba(245,158,11,0.2)' },
+          '50%':      { boxShadow: '0 0 20px 4px rgba(245,158,11,0.5)' },
         },
         'shimmer': {
           '0%':   { backgroundPosition: '-200% center' },
           '100%': { backgroundPosition: '200% center' },
+        },
+        'spin-slow': {
+          '0%':   { transform: 'rotate(0deg)' },
+          '100%': { transform: 'rotate(360deg)' },
         },
       },
       animation: {
@@ -66,6 +71,7 @@ export default {
         'fade-in':     'fade-in 0.2s ease-out forwards',
         'pulse-dot':   'pulse-dot 1.4s ease-in-out infinite',
         'glow-pulse':  'glow-pulse 2s ease-in-out infinite',
+        'spin-slow':   'spin-slow 2s linear infinite',
       },
     },
   },

@@ -25,6 +25,11 @@ export interface Message {
   sources?: Source[];           // shown below completed assistant responses
   is_research?: boolean;        // true when message is a Deep Research report
   research_sources?: Source[];  // sources from research_reports (loaded from history)
+  image_b64?: string;           // base64 image attached to a user message
+  image_media_type?: string;    // e.g. "image/png"
+  thinking?: string;            // model's internal reasoning (from <think>...</think> blocks)
+  thinkingDuration?: number;    // seconds the model spent thinking
+  toolResults?: Record<string, string[]>;  // { tool_name: [chunk1, chunk2, ...] }
 }
 
 export interface ResearchStep {
@@ -49,6 +54,7 @@ export interface ChatRequestBody {
   session_id: string;
   message: string;
   model?: string;
+  image_b64?: string;       // optional base64 image for vision model
 }
 
 export interface ChatResponseBody {

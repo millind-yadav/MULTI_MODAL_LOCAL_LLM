@@ -17,6 +17,8 @@ ollama>=0.4.8             # Official Ollama Python client; used in llm_engine.py
 chromadb>=1.5.0           # Vector database; uses native Python client (no langchain-chroma wrapper)
 langchain-huggingface<1.0.0   # HuggingFace embeddings for LangChain (compatible with langchain-core 0.3.x)
 pypdf==4.2.0              # Reads PDF files page-by-page before chunking for RAG
+pymupdf>=1.24.0           # Required by PyMuPDFLoader for better PDF layout extraction
+rank-bm25>=0.2.2          # BM25 keyword search for hybrid retrieval (vector + keyword)
 
 # ── Embeddings ─────────────────────────────────────────────────────────────────
 sentence-transformers==3.0.0  # Generates local embeddings (all-MiniLM-L6-v2) — no OpenAI key needed
@@ -31,9 +33,17 @@ openai-whisper>=20231117  # Speech-to-Text: transcribes user mic audio to text
 ddgs>=9.0.0  # Free web search via DuckDuckGo — no API key required
 pydub==0.25.1             # Audio format conversion (webm → wav) before Whisper ingestion
 gTTS==2.5.1               # Text-to-Speech: converts assistant reply to MP3 bytes
+youtube-transcript-api>=0.6.1  # Extracts transcripts from YouTube videos
+beautifulsoup4>=4.12.0    # HTML parsing for URL content extraction
+requests>=2.31.0          # HTTP library for fetching URLs
+
+# ── Image processing ──────────────────────────────────────────────────────────
+Pillow>=10.0.0            # Image resize/convert before vision inference; uses Apple Accelerate on macOS
 
 # ── Utilities ──────────────────────────────────────────────────────────────────
 python-dotenv==1.0.1      # Loads .env file into os.environ; used in config.py
 pydantic-settings>=2.4.0  # Pydantic v2 Settings class for typed config in config.py
 aiofiles==25.1.0          # Async file I/O used in main.py for PDF upload
 httpx==0.27.0             # Async HTTP client; used by LangChain-Ollama internally
+reportlab>=4.0.0          # PDF generation for conversation export
+pyspellchecker>=0.8.0     # Pure Python spell-checker for query typo correction

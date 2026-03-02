@@ -132,9 +132,9 @@ function TraceRow({ trace }: { trace: Trace }) {
           <span className="text-[10px] text-accent bg-accent/10 border border-accent/20 px-1.5 py-0.5 rounded-md">
             {trace.model.replace(/:latest$/, '')}
           </span>
-          {/* Duration */}
-          <span className="text-[10px] text-txtmuted flex items-center gap-1">
-            <Clock size={9} />{fmtMs(trace.total_ms)}
+          {/* TTFT */}
+          <span className="text-[10px] text-txtmuted flex items-center gap-1" title="Time to first token">
+            <Zap size={9} />{fmtMs(trace.ttft_ms ?? trace.total_ms)}
           </span>
           {/* Timestamp */}
           <span className="hidden md:block text-[10px] text-txtmuted">{fmtDate(trace.created_at)}</span>

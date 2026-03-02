@@ -123,9 +123,15 @@ async def init_db() -> None:
                 model      TEXT,
                 steps      TEXT,
                 total_ms   INTEGER,
+                ttft_ms    INTEGER,
                 created_at TEXT
             )
         """)
+        # Migration: add ttft_ms to existing agent_traces tables
+        try:
+            await db.execute("ALTER TABLE agent_traces ADD COLUMN ttft_ms INTEGER DEFAULT 0")
+        except Exception:
+            pass  # column already exists
         await db.execute("""
             CREATE INDEX IF NOT EXISTS idx_traces_session ON agent_traces(session_id)
         """)
@@ -335,7 +341,7 @@ async def save_context_summary(session_id: str, summary: str) -> None:
         await db.commit()
 
 
-# ── Agent trace helpers ────────────────────────────────────────────────────────────
+# ── Agent trace helpers ───────────────────────────────────────────────────────
 
 async def save_trace(
     trace_id:  str,
@@ -344,14 +350,15 @@ async def save_trace(
     model:      str,
     steps:      list[dict],
     total_ms:   int,
+    ttft_ms:    int = 0,
 ) -> None:
     """Persist one ReAct trace (all steps + timing) for the observability dashboard."""
     created_at = datetime.now(timezone.utc).isoformat()
     async with aiosqlite.connect(_db_path()) as db:
         await db.execute(
-            "INSERT INTO agent_traces(id, session_id, user_query, model, steps, total_ms, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (trace_id, session_id, user_query, model, json.dumps(steps), total_ms, created_at),
+            "INSERT INTO agent_traces(id, session_id, user_query, model, steps, total_ms, ttft_ms, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (trace_id, session_id, user_query, model, json.dumps(steps), total_ms, ttft_ms, created_at),
         )
         await db.commit()
 
@@ -361,7 +368,7 @@ async def list_traces(limit: int = 50) -> list[dict]:
     async with aiosqlite.connect(_db_path()) as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
-            "SELECT id, session_id, user_query, model, steps, total_ms, created_at "
+            "SELECT id, session_id, user_query, model, steps, total_ms, ttft_ms, created_at "
             "FROM agent_traces ORDER BY created_at DESC LIMIT ?",
             (limit,),
         )

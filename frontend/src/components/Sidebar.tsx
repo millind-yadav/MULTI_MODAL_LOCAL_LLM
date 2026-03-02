@@ -1,7 +1,10 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { Session } from '../types';
-import { Plus, Trash2, MessageSquare, Zap, Activity } from 'lucide-react';
+import { Plus, Trash2, MessageSquare, Activity, Download, FileText } from 'lucide-react';
+import logoNeuranest from 'frontend/src/assets/logo-neuranest.png';
+import * as api from '../api';
+import { useToast } from './Toast';
 
 interface Props {
   sessions: Session[];
@@ -42,12 +45,36 @@ function groupSessions(sessions: Session[]) {
 export default function Sidebar({ sessions, activeSessionId, onSelect, onNewChat, onDelete, onRename, selectedModel }: Props) {
   const displayModel = selectedModel.replace(/:latest$/, '');
   const navigate = useNavigate();
+  const { toast } = useToast();
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState('');
+  const [exporting, setExporting] = useState(false);
 
   const commitEdit = () => {
     if (editingId && editValue.trim()) onRename(editingId, editValue.trim());
     setEditingId(null);
+  };
+
+  const handleExport = async (format: 'markdown' | 'pdf') => {
+    if (!activeSessionId) {
+      toast('No active session to export', 'info');
+      return;
+    }
+
+    setExporting(true);
+    try {
+      if (format === 'markdown') {
+        await api.exportSessionMarkdown(activeSessionId);
+        toast('Conversation exported as Markdown', 'success');
+      } else {
+        await api.exportSessionPdf(activeSessionId);
+        toast('Conversation exported as PDF', 'success');
+      }
+    } catch (error) {
+      toast(`Export failed: ${error instanceof Error ? error.message : 'Unknown error'}`, 'error');
+    } finally {
+      setExporting(false);
+    }
   };
   return (
     <aside className="flex flex-col w-64 shrink-0 h-full bg-gradient-sidebar border-r border-border relative overflow-hidden">
@@ -56,12 +83,12 @@ export default function Sidebar({ sessions, activeSessionId, onSelect, onNewChat
 
       {/* Logo */}
       <div className="relative px-5 py-5 flex items-center gap-3">
-        <div className="w-8 h-8 rounded-xl bg-gradient-accent flex items-center justify-center shadow-accent-glow animate-glow-pulse shrink-0">
-          <Zap size={15} className="text-void fill-void" />
+        <div className="w-8 h-8 rounded-xl bg-white flex items-center justify-center animate-glow-pulse shrink-0 overflow-hidden">
+          <img src="../src/assets/logo-circuit.png" alt="Neuranest" className="w-8 h-8 object-contain" />
         </div>
         <div>
-          <p className="font-bold text-sm tracking-tight gradient-text">LocalAI</p>
-          <p className="text-[10px] text-txtmuted leading-none">{displayModel} · Local</p>
+          <p className="font-bold text-base tracking-tight gradient-text">NEURANEST</p>
+          <p className="text-[10px] text-txtmuted leading-none">{displayModel} · Private</p>
         </div>
       </div>
 
@@ -147,10 +174,38 @@ export default function Sidebar({ sessions, activeSessionId, onSelect, onNewChat
       </div>
 
       {/* Footer */}
-      <div className="px-4 py-3 border-t border-border/50">
+      <div className="px-4 py-3 border-t border-border/50 space-y-2">
+        {activeSessionId && (
+          <>
+            <div className="flex gap-2">
+              <button
+                onClick={() => handleExport('markdown')}
+                disabled={exporting}
+                className="flex-1 flex items-center justify-center gap-1.5 px-2 py-2 rounded-lg text-txtsecondary text-xs
+                           hover:bg-blue-500/10 hover:text-blue-400 hover:border-blue-500/25 border border-transparent
+                           transition-all duration-150 disabled:opacity-50 disabled:cursor-not-allowed"
+                title="Export as Markdown"
+              >
+                <FileText size={11} />
+                <span className="hidden sm:inline">MD</span>
+              </button>
+              <button
+                onClick={() => handleExport('pdf')}
+                disabled={exporting}
+                className="flex-1 flex items-center justify-center gap-1.5 px-2 py-2 rounded-lg text-txtsecondary text-xs
+                           hover:bg-red-500/10 hover:text-red-400 hover:border-red-500/25 border border-transparent
+                           transition-all duration-150 disabled:opacity-50 disabled:cursor-not-allowed"
+                title="Export as PDF"
+              >
+                <Download size={11} />
+                <span className="hidden sm:inline">PDF</span>
+              </button>
+            </div>
+          </>
+        )}
         <button
           onClick={() => navigate('/traces')}
-          className="w-full flex items-center gap-2 px-3 py-2 mb-2 rounded-xl text-txtsecondary text-xs
+          className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-txtsecondary text-xs
                      hover:bg-card hover:text-txtprimary border border-transparent hover:border-border
                      transition-all duration-150"
         >

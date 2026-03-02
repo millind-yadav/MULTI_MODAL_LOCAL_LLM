@@ -24,7 +24,7 @@ from typing import AsyncGenerator
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from .llm_engine import get_llm
-from .tools import _web_search, _pdf_search
+from .tools import _web_search_searxng, _pdf_search
 from . import storage
 
 
@@ -131,7 +131,7 @@ class ResearchEngine:
                     "step": "search", "query": q, "source": "web"
                 })}
                 try:
-                    web_text = await loop.run_in_executor(None, _web_search, q)
+                    web_text = await loop.run_in_executor(None, _web_search_searxng, q)
                     web_results = _parse_web_results(web_text, q)
                     all_results.extend(web_results)
                 except Exception:

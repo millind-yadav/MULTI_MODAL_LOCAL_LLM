@@ -1,8 +1,10 @@
 import React, { useRef, useCallback, useEffect, useState } from 'react';
-import { Send, Paperclip, Mic, MicOff, ChevronDown, Check, Bot, Square, Microscope, FileText, X } from 'lucide-react';
+import { Send, Paperclip, Mic, MicOff, ChevronDown, Check, Bot, Square, Microscope, FileText, X, ImageIcon, Globe, Youtube } from 'lucide-react';
 import * as api from '../api';
 import type { OllamaModel } from '../types';
 import { useToast } from './Toast';
+import IngestionDialog from './IngestionDialog';
+import logoNeuranest from '../assets/logo-neuranest.png'; // Add NEURANEST logo
 
 interface DocChip {
   filename: string;
@@ -12,7 +14,7 @@ interface DocChip {
 interface Props {
   value: string;
   onChange: (v: string) => void;
-  onSend: (text: string) => void;
+  onSend: (text: string, imageB64?: string) => void;
   onStop: () => void;
   isLoading: boolean;
   isRecording: boolean;
@@ -35,11 +37,16 @@ export default function InputArea({
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [docs, setDocs]                   = useState<DocChip[]>([]);
+  const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null);
+  const [imageB64, setImageB64]           = useState<string | null>(null);
+  const [urlDialogOpen, setUrlDialogOpen] = useState(false);
+  const [youtubeDialogOpen, setYoutubeDialogOpen] = useState(false);
   const { toast } = useToast();
 
-  const fileRef     = useRef<HTMLInputElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const pickerRef   = useRef<HTMLDivElement>(null);
+  const fileRef      = useRef<HTMLInputElement>(null);
+  const imageRef     = useRef<HTMLInputElement>(null);
+  const textareaRef  = useRef<HTMLTextAreaElement>(null);
+  const pickerRef    = useRef<HTMLDivElement>(null);
 
   // Auto-grow textarea
   useEffect(() => {
@@ -76,10 +83,14 @@ export default function InputArea({
   };
 
   const handleSend = useCallback(() => {
-    if (!value.trim() || isLoading) return;
-    onSend(value.trim());
+    if ((!value.trim() && !imageB64) || isLoading) return;
+    onSend(value.trim(), imageB64 ?? undefined);
     onChange('');
-  }, [value, isLoading, onSend, onChange]);
+    // Clear image after send
+    setImagePreviewUrl(null);
+    setImageB64(null);
+    if (imageRef.current) imageRef.current.value = '';
+  }, [value, imageB64, isLoading, onSend, onChange]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend(); }
@@ -101,6 +112,26 @@ export default function InputArea({
     if (fileRef.current) fileRef.current.value = '';
   };
 
+  const handleImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = reader.result as string;
+      // Extract pure base64 (strip the data:image/*;base64, prefix)
+      const b64 = dataUrl.split(',')[1];
+      setImageB64(b64);
+      setImagePreviewUrl(dataUrl);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const clearImage = () => {
+    setImagePreviewUrl(null);
+    setImageB64(null);
+    if (imageRef.current) imageRef.current.value = '';
+  };
+
   const handleDeleteDoc = async (filename: string) => {
     try {
       await api.deleteDocument(filename);
@@ -118,10 +149,13 @@ export default function InputArea({
   // Short display name: strip ":latest" suffix
   const displayName = (name: string) => name.replace(/:latest$/, '');
 
-  const canSend = value.trim().length > 0 && !isLoading && !isTranscribing;
+  const canSend = (value.trim().length > 0 || !!imageB64) && !isLoading && !isTranscribing;
 
   return (
     <div className="shrink-0 px-4 pb-4 pt-2">
+      {/* NEURANEST brand bar above input */}
+      
+
       {/* Model picker row */}
       <div className="flex items-center gap-2 mb-2 px-1">
         <div ref={pickerRef} className="relative">
@@ -213,6 +247,28 @@ export default function InputArea({
         </div>
       )}
 
+      {/* Image preview chip */}
+      {imagePreviewUrl && (
+        <div className="flex items-start gap-2 mb-2 px-1">
+          <div className="relative group">
+            <img
+              src={imagePreviewUrl}
+              alt="Attached"
+              className="h-20 w-auto max-w-[160px] rounded-xl object-cover border border-border shadow-card"
+            />
+            <button
+              onClick={clearImage}
+              className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full
+                         bg-card border border-border text-txtmuted hover:text-red-400
+                         flex items-center justify-center transition-colors"
+              title="Remove image"
+            >
+              <X size={10} />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Glass input row */}
       <div className="glass-input flex items-end gap-1 px-3 py-2.5">
         {/* PDF upload */}
@@ -225,6 +281,46 @@ export default function InputArea({
           <Paperclip size={16} />
         </button>
         <input ref={fileRef} type="file" accept=".pdf" className="hidden" onChange={handleFileChange} />
+
+        {/* URL ingestion button */}
+        <button
+          onClick={() => setUrlDialogOpen(true)}
+          className="p-2 rounded-lg text-txtmuted hover:text-blue-400 hover:bg-blue-500/10 transition-all shrink-0 mb-0.5"
+          title="Ingest from URL"
+          type="button"
+        >
+          <Globe size={16} />
+        </button>
+
+        {/* YouTube ingestion button */}
+        <button
+          onClick={() => setYoutubeDialogOpen(true)}
+          className="p-2 rounded-lg text-txtmuted hover:text-red-400 hover:bg-red-500/10 transition-all shrink-0 mb-0.5"
+          title="Ingest YouTube video"
+          type="button"
+        >
+          <Youtube size={16} />
+        </button>
+
+        {/* Image upload */}
+        <button
+          onClick={() => imageRef.current?.click()}
+          className={`p-2 rounded-lg transition-all shrink-0 mb-0.5
+            ${imageB64
+              ? 'text-emerald-400 bg-emerald-500/10 ring-1 ring-emerald-500/30'
+              : 'text-txtmuted hover:text-emerald-400 hover:bg-emerald-500/10'}`}
+          title="Attach image (PNG/JPG/WEBP)"
+          type="button"
+        >
+          <ImageIcon size={16} />
+        </button>
+        <input
+          ref={imageRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          className="hidden"
+          onChange={handleImageChange}
+        />
 
         {/* Textarea */}
         <textarea
@@ -298,6 +394,24 @@ export default function InputArea({
           </button>
         )}
       </div>
+
+      {/* Ingestion dialogs */}
+      <IngestionDialog
+        isOpen={urlDialogOpen}
+        type="url"
+        onClose={() => setUrlDialogOpen(false)}
+        onSuccess={() => {
+          api.listDocuments().then(r => setDocs(r.documents)).catch(() => {});
+        }}
+      />
+      <IngestionDialog
+        isOpen={youtubeDialogOpen}
+        type="youtube"
+        onClose={() => setYoutubeDialogOpen(false)}
+        onSuccess={() => {
+          api.listDocuments().then(r => setDocs(r.documents)).catch(() => {});
+        }}
+      />
     </div>
   );
 }
